@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+
+import sys
+import argparse
+import jsonschema
+import json
+from referencing import Registry, Resource
+import subprocess
+from functools import reduce
+import ipaddress
+from uuid import uuid1
+import logging
+
+schema_dir = '@SCHEMA_DIR@'
+## Nix can't give us sudo
+sudo = '/usr/bin/sudo'
+schema_file = '@RTAP_SCHEMA@'
+
+prsr = argparse.ArgumentParser(description = "Remote flow-mirror configuration tool")
+prsr.add_argument("--force",
+                  help="Recreate existing ERSPAN interfaces",
+                  action="store_true")
+prsr.add_argument("--config",
+                  help="Path of the configuration file, default %(default)s",
+                  default="./rtap.conf")
+prsr.add_argument("--tshark",
+                  dest='tshark_options',
+                  help="Launch tshark with custom output fields, TSHARK_OPTIONS are passed on",
+                  nargs="?", action="store", const="")
+prsr.add_argument("--autoremove",
+                  help="In combination with --tshark, remove flow mirror rules automatically, ignored otherwise",
+                  action="store_true")
+prsr.add_argument("mode",
+                  help="Add, remove or show flow mirror rules on enabled remote TEPs, generate UUID",
+                  choices=['add', 'remove', 'show', 'uuid'])
+args = prsr.parse_args()
+
+tshark_custom_fields = [
+    "_ws.col.No.",
+    "frame.interface_name",
+    "_ws.col.Time",
+    "_ws.col.Source",
+    "udp.srcport",
+    "tcp.srcport",
+    "_ws.col.Destination",
+    "udp.dstport",
+    "tcp.dstport",
+    "_ws.col.Protocol",
+    "_ws.col.Length",
+    "_ws.col.Info"
+]
+
+def exit(msg):
+    logger.error(msg)
+    sys.exit(2)
+
+def run_command(command, capture=True):
+    if isinstance(command, str):
+        command = command.split()
+    return subprocess.run(command, capture_output=capture)
+
+def dev_exists(dev):
+    r = run_command(f'ip link show {dev}')
+    return r.returncode == 0
+
+def dev_delete(dev):
+    logger.info(f"Deleting ERSPAN device {dev}")
+    r = run_command(f'{sudo} ip link del {dev}')
+    if r.returncode > 0:
+        exit(f"Couldn't delete ERSPAN device {dev}: {r.stderr.decode()}")
+
+def dev_create(remote):
+    dev = remote['device']
+    rtep = ipaddress.ip_address(remote['tep'])
+    ltep = local_teps.get(rtep.version, None)
+    if ltep is None:
+        logger.warning(f'Remote TEP {name}/{rtep}: no local TEP for AF, skipping')
+        return
+    link_type = {
+        4: 'erspan',
+        6: 'ip6erspan'
+    }[ltep.version]
+    session_id = remote['id']
+    if dev_exists(dev) and args.force:
+        dev_delete(dev)
+    if not dev_exists(dev):
+        logger.info(f"Creating ERSPAN device {dev}")
+        r = run_command(f'{sudo} ip link add {dev} type {link_type} remote {rtep} local {ltep} key {session_id} seq')
+        if r.returncode > 0:
+            exit(f"Couldn't create ERSPAN device {dev}: {r.stderr.decode()}")
+        r = run_command(f'{sudo} ip link set {dev} up')
+        if r.returncode > 0:
+            exit(f"Couldn't enable ERSPAN device {dev}: {r.stderr.decode()}")
+
+def flow_mirror(remote, mode):
+    logger.info(f"{mode} flow mirror rule on {remote['dns']}")
+    flows = []
+    for flow in config['flow-mirror']:
+        flow['monitor-session'] = remote['session']
+        flows.append(json.dumps(flow))
+    r = run_command(['brokerctl', '--host', remote['dns'],
+                     mode, 'flow-mirror', *flows], capture=True)
+    if r.returncode > 0:
+        logger.error('Deployment failed:')
+        logger.error(r.stderr.decode())
+        logger.error(r.stdout.decode())
+
+def retrieve_schema(uri):
+    with open(f'{schema_dir}/{uri}') as file:
+        contents = json.load(file)
+    return Resource.from_contents(contents)
+
+logging.basicConfig(level = logging.INFO)
+logger = logging.getLogger('rtap')
+
+if args.mode == "uuid":
+    print(uuid1())
+    sys.exit(0)
+
+with open(schema_file) as file:
+    schema = json.load(file)
+with open(args.config) as file:
+    config = json.load(file)
+
+## Fill in a dummy "monitor-session" field to satisfy the validator
+for flow in config['flow-mirror']:
+    flow['monitor-session'] = "none"
+jsonschema.validate(config,schema, registry=Registry(retrieve=retrieve_schema))
+
+local_teps = {}
+for type, string in config['local']['teps'].items():
+    method = {
+        'ipv4': ipaddress.IPv4Address,
+        'ipv6': ipaddress.IPv6Address
+    }[type]
+    addr = method(string)
+    local_teps[addr.version] = addr
+
+devices = set()
+duplicates = { r['device'] for r in config['remote'] if r['device'] in devices or devices.add(r['device']) }
+if duplicates:
+    logger.error(f"Duplicate device names: {duplicates}")
+    sys.exit(1)
+
+remotes = list(filter(lambda r: r['enable'], config['remote']))
+if not remotes:
+    logger.info("No enabled remote TEPs")
+    sys.exit(0)
+
+if args.mode == "show":
+    for remote in remotes:
+        run_command(['brokerctl', '--host', remote['dns'], 'show', '--processed',
+                     'flow-mirror'], capture=False)
+    sys.exit(0)
+
+for remote in remotes:
+    dev_create(remote)
+    flow_mirror(remote, args.mode)
+
+if args.mode == "add":
+    tshark_opts = reduce(lambda a, b: a + f' -i {b}', [ r['device'] for r in remotes ], '')
+    if args.tshark_options is not None:
+        tshark_opts += ' -T fields' + reduce(lambda a, b: a + f' -e {b}', tshark_custom_fields, '')
+        logger.info(f"running tshark with options {tshark_opts} {args.tshark_options}")
+        try:
+            run_command(f"{sudo} tshark {tshark_opts} {args.tshark_options}", capture=False)
+        except KeyboardInterrupt:
+            pass
+        if args.autoremove:
+            list(map(lambda remote: flow_mirror(remote, 'remove'), remotes))
+    else:
+        logger.info(f"Use 'tshark{tshark_opts}' to capture from all sources")

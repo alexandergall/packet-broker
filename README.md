@@ -33,6 +33,7 @@ Contents
    * [Header Parsing](#header-parsing)
    * [Configuration](#configuration)
    * [Interacting with the Control Plane with `brokerctl`](#brokerctl)
+   * [Configuring remote flow mirrors with `rtap`](#rtap)
 
 ## <a name="overview"></a>Overview
 
@@ -1324,7 +1325,7 @@ filters.
 The `flow-mirror` subcommand takes one or more [flow mirror
 configurations](#flow-mirror) with the additional requirement that the
 object must have a property named `uuid` with the format defined in
-[RFC9562, Section 4](https://www.rfc-editor.org/info/rfc9562/). This
+[RFC9562, Section 5.1](https://www.rfc-editor.org/info/rfc9562/). This
 property is used as a handle to remove an entry with the `brokerctl
 remove` command. Example:
 
@@ -1496,3 +1497,231 @@ $ brokerctl dump source-filter
   }
 }
 ```
+
+## <a name="rtap"></a>Configuring remote flow mirrors with `rtap`
+
+The `rtap` utility can be used to configure remote flow mirrors on
+multiple packet brokers simultaneously. The use-case is to collect
+packets for a given flow from multiple vantage points and transmit
+them to a central location via ERSPAN tunnels for inspection.
+
+The command is intended to be installed with the [packet broker Nix
+packaging](https://github.com/alexandergall/packet-broker-nixpkgs) and
+doesn't run from the source repo without modification (`@SCHEMA_DIR@`
+must point to a directory that contains the `rtap.json`,
+`flow-mirror.json` and `defs.json` schemas).
+
+The synopsis of the `rtap` command is as follows
+
+```
+usage: rtap [-h] [--force] [--config CONFIG] [--tshark [TSHARK_OPTIONS]] [--autoremove] {add,remove,show,uuid}
+
+Remote flow-mirror configuration tool
+
+positional arguments:
+  {add,remove,show,uuid}
+                        Add, remove or show flow mirror rules on enabled remote TEPs, generate UUID
+
+options:
+  -h, --help            show this help message and exit
+  --force               Recreate existing ERSPAN interfaces
+  --config CONFIG       Path of the configuration file, default ./rtap.conf
+  --tshark [TSHARK_OPTIONS]
+                        Launch tshark with custom output fields, TSHARK_OPTIONS are passed on
+  --autoremove          In combination with --tshark, remove flow mirror rules automatically
+```
+
+The single positional argument selects the mode of operation:
+
+   * `add`
+     Add flow mirror rules on all remote TEPs (tunnel endpoints)
+
+   * `remove`
+     Remove flow mirror rules from all remote TEPs
+
+   * `show`
+     Show the active flow mirror rules on all remote TEPs
+
+   * `uuid`
+     Generate a UUID according to section 5.1 of RFC9562
+
+All modes except `uuid` require a configuration file that specifies
+the local and remote tunnel endpoints and the flow mirror rules. The
+default is a file named `rtap.conf` in the current directory.
+
+### Configuration file
+
+The file is in JSON and has the following structure
+
+```
+{
+ "local": {},
+ "remote": [],
+ "flow-mirror": []
+}
+```
+
+All three properties must exist.
+
+#### `local`
+
+The `local` object defines the properties of the local
+TEPs. Currently, it must have a single sub-property called `teps` with
+the structure
+
+```
+"teps": {
+  "ipv4": "<ipv4 address>,
+  "ipv6": "<ipv6 address>
+}
+```
+
+where at least on of the `ipv4` and `ipv6` properties must be
+present. They define the IP address of the local endpoint for all
+ERSPAN tunnels.
+
+#### `remote`
+
+The `remote` property is a list of remote tunnel endpoints, each of which is of the form
+
+```
+{
+  "device": "<device-name>",
+  "dns": "<host-name>",
+  "session": "<session>",
+  "id": "<id>",
+  "tep": "<ip-address>",
+  "enable": true|false
+}
+```
+
+All of these properties are required.
+
+##### `device`
+
+The name of the local ERSPAN tunnel device. It must consist of
+alpha-numerical characters including `_` and `-` with a maximum length
+of 15. The device is created with the following command, depending on
+whether the tunnel uses IPv4 or IPv6 as transport
+
+```
+ip link add <device> type erspan|ip6erspan remote <rtep> local <ltep> key <id> seq
+```
+
+Here, `<rtep>` is the `tep` property of the remote device and `ltep`
+is the element of the `teps` property in `local` of the matching
+address family. If no matching local address exists, the remote TEP is
+implicitly disabled.
+
+The device name must be unique among all remote endpoints.
+
+##### `dns`
+
+The domain name of packet broker on which the flow mirror will be
+installed. This name will be passed on to the `brokerctl` command as
+the `--host` option.
+
+##### `session`
+
+The name of the monitor session on the packet broker. This session
+must exist and be configured as an ERSPAN tunnel with the source and
+destination addresses identical to the `rtap` configuration.
+
+##### `id`
+
+The ERSPAN session identifier as configured for `session` on the
+packet broker. This ID is part of the ERSPAN tunnel header and must be
+specified as the `key` parameter when creating the local device (see
+above).
+
+##### `tep`
+
+The IP address configured as the tunnel source address for `session`
+on the remote device. Its address family selects which of the
+addresses specified in the `local/teps` configuration is selected as
+the local tunnel endpoint.
+
+##### `enable`
+
+If set to `false`, the packet broker is effectively ignored and no
+local tunnel device is created.
+
+
+#### `flow-mirror`
+
+This property must be a list of standard [flow mirror
+specifications](#flow-mirror) with the exception that the
+`monitor-session` property does not have to be specified. This
+property is automatically filled in with the `session` property of the
+remote TEP when the configuration message that will be sent to the
+relevant packet broker is constructed.
+
+Each flow mirror rule must have a UUID given as the value of the
+`uuid` property. It must uniquely identify the rule on each packet
+broker.
+
+### Modes
+
+#### `add`
+
+In this mode, all systems that are referenced in the `remote` section
+and are marked as enabled are process in the order in which they are
+listed.
+
+For each system, the local ERSPAN tunnel device is created if it
+doesn't already exist. If the `--force` option is in effect, the
+device is deleted and re-created if it already exists. This is useful
+if the local sequence number gets out of sync with that of the remote
+side, in which case incoming ERSPAN tunnel packets are discarded.
+
+Then the `brokerctl` utility is used to send the list of flow mirror
+rules to the remote packet broker. When this completes sucessfully,
+all packets matching the flow mirror rule are duplicated by the packet
+broker and sent through the ERSPAN tunnel.
+
+If the `--tshark` option is not specified, `rtap` terminates and the
+user can capture packets from the local tunnel endpoints manually. To
+stop the flow of packets, the user has to run `rtap remove` with the
+same configuration file explicitly.
+
+If the `--tshark` option is in effect, `rtap` launches an instance of
+`tshark` that listens explicitly on all local tunnel interfaces that
+are enabled in the configuration. It uses the `tshark` option `-T
+fields` to select the following list of packet fields to display
+
+   * `_ws.col.No.`
+   * `frame.interface_name`
+   * `_ws.col.Time`
+   * `_ws.col.Source`
+   * `udp.srcport`
+   * `tcp.srcport`
+   * `_ws.col.Destination`
+   * `udp.dstport`
+   * `tcp.dstport`
+   * `_ws.col.Protocol`
+   * `_ws.col.Length`
+   * `_ws.col.Info`
+
+Additional options can be passed to `tshark` by assigning a string to
+the `--tshark` option, e.g. `--tshark="-c 100"`.
+
+When the `tshark` process stops (e.g. by pressing `Ctrl-C`), `rtap`
+terminates and the flow mirror rules are left in place unless the
+`--autoremove` option is specified, in which case an implict `remove`
+action is executed to remove all flow mirror rules from all remote
+devices.
+
+#### `remove`
+
+In this mode, alle flow mirror rules listed in the configuration file
+are withdrawn from all enabled remote systems.
+
+#### `show`
+
+This mode queries each remote system for the list of all configured
+flow mirror rules (static and dynamic)
+
+#### `uuid`
+
+Generates a UUID conforming to RFC9562, section 5.1 to be used as the
+`uuid` of flow mirror rules.

@@ -1,0 +1,67 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:switch:packet-broker:rtap",
+
+    "type": "object",
+    "required": [ "local", "remote", "flow-mirror" ],
+
+    "properties": {
+        "local": {
+            "type": "object",
+            "required": [ "teps" ],
+            "properties": {
+                "teps": {
+                    "type": "object",
+                    "anyOf": [
+                        { "required": [ "ipv4" ] },
+                        { "required": [ "ipv6" ] }
+                    ],
+                    "properties": {
+                        "ipv4": {
+                            "type": "string"
+                        }
+                    },
+                    "properties": {
+                        "ipv6": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
+        "remote": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [ "device", "dns", "session", "id", "tep", "enable" ],
+                "properties": {
+                    "device": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_-]{1,15}$"
+                    },
+                    "dns": {
+                        "type": "string"
+                    },
+                    "session": {
+                        "typer": "string"
+                    },
+                    "id": {
+                        "type": "integer"
+                    },
+                    "tep": {
+                        "type": "string"
+                    },
+                    "enable": {
+                        "type": "boolean"
+                    }
+                }
+            }
+        },
+        "flow-mirror": {
+            "type": "array",
+            "$ref": "flow-mirror.json#"
+        }
+    },
+    "additionalProperties": false
+}

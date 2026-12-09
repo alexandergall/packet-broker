@@ -30,6 +30,9 @@ prsr.add_argument("--tshark",
 prsr.add_argument("--autoremove",
                   help="In combination with --tshark, remove flow mirror rules automatically, ignored otherwise",
                   action="store_true")
+prsr.add_argument("--sequential",
+                  help="Post each flow mirror rule sequentially in separate requests",
+                  action="store_true")
 prsr.add_argument("mode",
                   help="Add, remove or show flow mirror rules on enabled remote TEPs, generate UUID",
                   choices=['add', 'remove', 'show', 'uuid'])
@@ -92,18 +95,25 @@ def dev_create(remote):
         if r.returncode > 0:
             exit(f"Couldn't enable ERSPAN device {dev}: {r.stderr.decode()}")
 
+def post_flow(remote, mode, *args):
+    r = run_command(['/home/gall/packet-broker/control-plane/brokerctl', '--host', remote['dns'],
+                     mode, 'flow-mirror', *args], capture=True)
+    if r.returncode > 0:
+        logger.error('Deployment failed:')
+        logger.error(r.stderr.decode())
+        logger.error(r.stdout.decode())
+
 def flow_mirror(remote, mode):
     logger.info(f"{mode} flow mirror rule on {remote['dns']}")
     flows = []
     for flow in config['flow-mirror']:
         flow['monitor-session'] = remote['session']
         flows.append(json.dumps(flow))
-    r = run_command(['brokerctl', '--host', remote['dns'],
-                     mode, 'flow-mirror', *flows], capture=True)
-    if r.returncode > 0:
-        logger.error('Deployment failed:')
-        logger.error(r.stderr.decode())
-        logger.error(r.stdout.decode())
+    if args.sequential:
+        for flow in flows:
+            post_flow(remote, mode, flow)
+    else:
+        post_flow(remote, mode, *flows)
 
 def retrieve_schema(uri):
     with open(f'{schema_dir}/{uri}') as file:

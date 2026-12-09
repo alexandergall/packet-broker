@@ -334,8 +334,8 @@ class ConfigMonitorSessions(ConfigItem):
                 erspan = {
                     "session-id": erspan_in['session-id'],
                     "reset-seq": True if mirror_session == None else False,
-                    "ethernet": erspan_in['ethernet'].copy(),
-                    "ip": erspan_in['ip'].copy()
+                    "ethernet": deepcopy(erspan_in['ethernet']),
+                    "ip": deepcopy(erspan_in['ip'])
                 }
                 try:
                     erspan['ethernet']['src'] = state.get_src_mac(egress_dev_port)
@@ -440,12 +440,12 @@ class ConfigFlowMirror(ConfigItem):
                     rules_in['src'].setdefault('mask', 'ff:ff:ff:ff:ff:ff')
                     rules_in.setdefault('dst', match_any)
                     rules_in['dst'].setdefault('mask', 'ff:ff:ff:ff:ff:ff')
-                    rules_in.setdefault('type', None)
                     flow['rule-type'] = 'l2'
-                    flow['rules'] = rules_in
+                    flow['rules'] = deepcopy(rules_in)
+                    flow['rules'].setdefault('type', None)
                     add_flow(flow)
                     if flow['bidir']:
-                        _flow = flow.copy()
+                        _flow = deepcopy(flow)
                         _flow['rules']['src'] = rules_in['dst']
                         _flow['rules']['dst'] = rules_in['src']
                         add_flow(_flow)
@@ -480,7 +480,7 @@ class ConfigFlowMirror(ConfigItem):
                                                         rules_in['protocols'],
                                                         json.dumps(flow_in)))
                     flow['rule-type'] = 'l3'
-                    rules = rules_in.copy()
+                    rules = deepcopy(rules_in)
                     src = ipaddress.ip_network(rules_in['src'])
                     dst = ipaddress.ip_network(rules_in['dst'])
                     if src.version != af or dst.version != af:
@@ -495,7 +495,7 @@ class ConfigFlowMirror(ConfigItem):
                     flow['rules'] = rules
                     add_flow(flow)
                     if flow['bidir']:
-                        _flow = flow.copy()
+                        _flow = deepcopy(flow)
                         _flow['rules'] = {
                             'af': rules['af'],
                             'src': rules['dst'],

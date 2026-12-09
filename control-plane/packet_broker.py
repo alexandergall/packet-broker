@@ -155,16 +155,13 @@ class PacketBroker:
                 }
             })
 
-        def mirror(key, data, result):
-            result.append(key)
-
         def default(key, data, result):
             result.append({'key': key, 'data': data})
 
         cmd_tables = {
             'source-filter': [ 'filter_ipv4', 'filter_ipv6' ],
             'monitor-sessions': [ 'mirror_encap_l2', 'mirror_encap_l3', 'mirror_encap_l4' ],
-            'flow-mirror': [ 'mirror_ipv4', 'mirror_ipv6' ],
+            'flow-mirror': [ 'mirror_ipv4', 'mirror_ipv6', 'mirror_non_ip' ],
             'ingress': [ 'ingress_tagged', 'ingress_untagged' ],
             'mac-rewrite': [ 'ingress_src_mac_rewrite', 'ingress_dst_mac_rewrite' ],
             'select-output': [ 'select_output' ],
@@ -173,9 +170,7 @@ class PacketBroker:
 
         funcs = {
             'filter_ipv4': filter,
-            'filter_ipv6': filter,
-            'mirror_ipv4': mirror,
-            'mirror_ipv6': mirror
+            'filter_ipv6': filter
         }
 
         result = []
